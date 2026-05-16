@@ -1,0 +1,434 @@
+"use client";
+
+import { useState, useEffect, useRef, useCallback } from "react";
+import StageBar from "@/components/StageBar";
+import Message from "@/components/Message";
+import TypingIndicator from "@/components/TypingIndicator";
+import {
+  SYSTEM_PROMPT,
+  RED_FLAG_KEYWORDS,
+  QUICK_SYMPTOMS,
+} from "@/lib/constants";
+
+interface ChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+}
+
+interface APIMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export default function ChatApp() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [history, setHistory] = useState<APIMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [stage, setStage] = useState(1);
+  const [redFlag, setRedFlag] = useState(false);
+  const [showChips, setShowChips] = useState(true);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const initialized = useRef(false);
+
+  const scrollToBottom = () => {
+    setTimeout(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    }, 60);
+  };
+
+  const detectStage = useCallback((text: string) => {
+    const l = text.toLowerCase();
+    if (l.includes("based on what you") && l.includes("most likely")) {
+      setStage(5);
+    } else if (
+      l.includes("age") ||
+      l.includes("medications") ||
+      l.includes("allergies") ||
+      l.includes("family history")
+    ) {
+      setStage((s) => Math.max(s, 4));
+    } else if (
+      l.includes("chest pain") ||
+      l.includes("breathing") ||
+      l.includes("red flag") ||
+      l.includes("emergency")
+    ) {
+      setStage((s) => Math.max(s, 3));
+    } else if (
+      l.includes("location") ||
+      l.includes("sharp") ||
+      l.includes("trigger") ||
+      l.includes("relieve") ||
+      l.includes("dull") ||
+      l.includes("burning")
+    ) {
+      setStage((s) => Math.max(s, 2));
+    }
+  }, []);
+
+  const callAPI = async (convHistory: APIMessage[]): Promise<string> => {
+    const res = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: convHistory,
+        system: SYSTEM_PROMPT,
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`API error: ${res.status}`);
+    }
+
+    const data = await res.json();
+    return data.text || "I encountered an issue. Please try again.";
+  };
+
+  useEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+
+    const init: APIMessage[] = [
+      { role: "user", content: "Begin the consultation." },
+    ];
+
+    setLoading(true);
+    callAPI(init)
+      .then((reply) => {
+        setHistory([...init, { role: "assistant", content: reply }]);
+        setMessages([{ id: Date.now(), role: "assistant", content: reply }]);
+        detectStage(reply);
+        setLoading(false);
+        scrollToBottom();
+      })
+      .catch(() => {
+        const fallback =
+          "I can help you think through what might be going on by asking detailed questions and building a probability-based list of possibilities. I can't diagnose you with certainty, but I can help you decide what to ask a clinician and what next steps may be appropriate.\n\nWhat symptom is bothering you most?";
+        setHistory([...init, { role: "assistant", content: fallback }]);
+        setMessages([
+          { id: Date.now(), role: "assistant", content: fallback },
+        ]);
+        setLoading(false);
+        scrollToBottom();
+      });
+  }, [detectStage]);
+
+  const send = async (overrideText?: string) => {
+    const text = (overrideText || input).trim();
+    if (!text || loading) return;
+
+    setInput("");
+    setShowChips(false);
+    if (textRef.current) textRef.current.style.height = "40px";
+
+    const userMsg: ChatMessage = {
+      id: Date.now(),
+      role: "user",
+      content: text,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setLoading(true);
+    scrollToBottom();
+
+    const newHistory: APIMessage[] = [
+      ...history,
+      { role: "user", content: text },
+    ];
+    setHistory(newHistory);
+
+    try {
+      const reply = await callAPI(newHistory);
+
+      setHistory((h) => [...h, { role: "assistant", content: reply }]);
+      setMessages((prev) => [
+        ...prev,
+        { id: Date.now() + 1, role: "assistant", content: reply },
+      ]);
+      detectStage(reply);
+
+      if (RED_FLAG_KEYWORDS.some((k) => reply.toLowerCase().includes(k))) {
+        setRedFlag(true);
+      }
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: Date.now() + 1,
+          role: "assistant",
+          content: "Connection error. Please check your API key and try again.",
+        },
+      ]);
+    }
+
+    setLoading(false);
+    scrollToBottom();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  };
+
+  const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(e.target.value);
+    if (textRef.current) {
+      textRef.current.style.height = "40px";
+      textRef.current.style.height =
+        Math.min(textRef.current.scrollHeight, 120) + "px";
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-cream flex flex-col items-center py-6 px-4">
+      {/* ── Header ── */}
+      <div className="w-full max-w-2xl fade-up mb-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl teal-gradient flex items-center justify-center shadow-lg">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="white"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+              </svg>
+            </div>
+            <div>
+              <h1
+                className="text-xl text-warm-800 leading-none"
+                style={{ fontFamily: "Instrument Serif, serif" }}
+              >
+                MedReason <em>AI</em>
+              </h1>
+              <p className="text-xs text-warm-400 font-medium mt-0.5 tracking-wide">
+                Clinical Reasoning Assistant
+              </p>
+            </div>
+          </div>
+
+          {/* Live badge */}
+          <div className="flex items-center gap-2 bg-white rounded-full px-3 py-1.5 border border-warm-100 shadow-sm">
+            <span className="w-2 h-2 rounded-full bg-sage-400 pulse-ring block" />
+            <span className="text-xs text-sage-600 font-semibold">
+              AI Active
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* ── Main Card ── */}
+      <div className="w-full max-w-2xl fade-up" style={{ animationDelay: "0.06s" }}>
+        <div
+          className="card-bg rounded-3xl overflow-hidden border border-warm-100"
+          style={{
+            boxShadow:
+              "0 20px 60px rgba(0,0,0,.08), 0 4px 16px rgba(0,0,0,.04)",
+          }}
+        >
+          {/* Stage bar */}
+          <div className="border-b border-warm-100 bg-warm-50/60">
+            <StageBar current={stage} />
+          </div>
+
+          {/* Disclaimer */}
+          <div className="px-6 pt-4 pb-0">
+            <div className="flex gap-2.5 items-start bg-amber-50 border border-amber-100 rounded-xl px-3.5 py-2.5">
+              <svg
+                className="flex-shrink-0 mt-0.5"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="#d97706"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <p className="text-xs text-amber-700 leading-relaxed">
+                For informational purposes only. Not a substitute for
+                professional medical advice, diagnosis, or treatment.
+              </p>
+            </div>
+          </div>
+
+          {/* Red flag alert */}
+          {redFlag && (
+            <div className="px-6 pt-3">
+              <div className="flex gap-2.5 items-center bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                <svg
+                  className="flex-shrink-0"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#dc2626"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+                <p className="text-xs text-red-700 font-semibold">
+                  Emergency warning — please call emergency services (115 /
+                  1122) or go to your nearest ER immediately.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Messages */}
+          <div
+            ref={scrollRef}
+            className="px-6 py-5 flex flex-col gap-4 overflow-y-auto"
+            style={{ minHeight: 320, maxHeight: 400 }}
+          >
+            {messages.map((msg, i) => (
+              <Message
+                key={msg.id}
+                role={msg.role}
+                content={msg.content}
+                index={i}
+              />
+            ))}
+            {loading && <TypingIndicator />}
+          </div>
+
+          {/* Quick symptom chips */}
+          {showChips && messages.length > 0 && (
+            <div className="px-6 pb-3 flex flex-wrap gap-2">
+              {QUICK_SYMPTOMS.map((symptom) => (
+                <button
+                  key={symptom}
+                  onClick={() => send(symptom)}
+                  className="text-xs px-3.5 py-1.5 rounded-full bg-white border border-warm-200 text-warm-600 font-medium hover:border-sage-300 hover:text-sage-700 hover:bg-sage-50 transition-all duration-200 shadow-sm"
+                >
+                  {symptom}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Input area */}
+          <div className="px-4 pb-4">
+            <div
+              className="flex gap-3 items-end bg-warm-50 border border-warm-200 rounded-2xl px-4 py-3 focus-within:border-sage-300 focus-within:bg-white transition-all duration-200"
+              style={{ boxShadow: "inset 0 1px 4px rgba(0,0,0,.04)" }}
+            >
+              <textarea
+                ref={textRef}
+                value={input}
+                onChange={handleTextareaChange}
+                onKeyDown={handleKeyDown}
+                placeholder="Describe your symptom or answer the question above…"
+                className="flex-1 bg-transparent resize-none text-sm text-warm-800 leading-relaxed"
+                style={{
+                  minHeight: 40,
+                  maxHeight: 120,
+                  fontFamily: "Geist, sans-serif",
+                  fontSize: "13.5px",
+                }}
+                rows={1}
+                disabled={loading}
+              />
+              <button
+                onClick={() => send()}
+                disabled={!input.trim() || loading}
+                className="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 transition-all duration-200 disabled:opacity-30 hover:scale-105 active:scale-95"
+                style={{
+                  background:
+                    input.trim() && !loading
+                      ? "linear-gradient(135deg,#147860 0%,#0d5c47 100%)"
+                      : "#d4cfc7",
+                  boxShadow:
+                    input.trim() && !loading
+                      ? "0 4px 12px rgba(20,120,96,.35)"
+                      : "none",
+                }}
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="white"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
+              </button>
+            </div>
+            <p className="text-center text-xs text-warm-300 mt-2 font-medium">
+              ↵ Enter to send · Shift+↵ for new line
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div
+        className="mt-5 fade-up"
+        style={{ animationDelay: "0.12s" }}
+      >
+        <div className="flex items-center gap-4 text-xs text-warm-300 font-medium flex-wrap justify-center">
+          <span className="flex items-center gap-1.5">
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0110 0v4" />
+            </svg>
+            Secure & Private
+          </span>
+          <span>·</span>
+          <span>Powered by Claude Sonnet</span>
+          <span>·</span>
+          <span className="flex items-center gap-1.5">
+            <svg
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07A19.5 19.5 0 013.07 9.81a19.79 19.79 0 01-3.07-8.67A2 2 0 012.18 1h3a2 2 0 012 1.72c.127.96.361 1.903.7 2.81a2 2 0 01-.45 2.11L6.91 8.15a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0122 16.92z" />
+            </svg>
+            Not emergency support
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
